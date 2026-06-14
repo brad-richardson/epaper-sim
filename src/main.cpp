@@ -171,6 +171,163 @@ void loop()
 }
 
 // ===========================================================================
+// SIM_DASHBOARD — lightly-connected weather dashboard
+// ===========================================================================
+#elif defined(SIM_DASHBOARD)
+
+#include "config.h"
+#include "weather.h"
+#include "net.h"
+#include "dashboard.h"
+#include "art_tile.h"
+#include "cadence.h"
+#include <time.h>
+
+// --- persisted across deep sleep ---
+RTC_DATA_ATTR static WeatherModel rtc_wx;          // last-good weather
+RTC_DATA_ATTR static bool         rtc_wx_valid = false;
+RTC_DATA_ATTR static uint8_t      rtc_art[ART_CELLS];
+RTC_DATA_ATTR static bool         rtc_art_valid = false;
+RTC_DATA_ATTR static uint32_t     rtc_art_hash  = 0;
+RTC_DATA_ATTR static uint8_t      rtc_art_stall = 0;
+
+// JSON scratch buffer (PSRAM — the Open-Meteo response is tens of KB).
+EXT_RAM_ATTR static char json_buf[40960];
+
+// Try to refresh weather over WiFi. Returns true if rtc_wx was updated.
+static bool dash_try_refresh()
+{
+    if (!net_connect()) return false;
+
+    bool updated = false;
+    if (net_now_epoch() == 0) net_sync_time();
+
+    size_t n = net_fetch_weather(json_buf, sizeof(json_buf));
+    if (n > 0) {
+        WeatherModel parsed = rtc_wx;
+        if (weather_parse(json_buf, n, net_now_epoch(), &parsed)) {
+            rtc_wx = parsed;
+            rtc_wx_valid = true;
+            updated = true;
+        }
+    }
+    net_shutdown();
+    return updated;
+}
+
+static void dash_advance_art()
+{
+    if (!rtc_art_valid) {
+        art_seed(rtc_art, esp_random());
+        rtc_art_valid = true;
+    }
+    art_step(rtc_art);
+
+    uint32_t h = art_hash(rtc_art);
+    if (art_population(rtc_art) == 0 || h == rtc_art_hash) {
+        if (++rtc_art_stall >= 2) {
+            art_seed(rtc_art, esp_random());
+            rtc_art_stall = 0;
+        }
+    } else {
+        rtc_art_stall = 0;
+    }
+    rtc_art_hash = h;
+}
+
+void setup()
+{
+    Serial0.begin(115200);
+    Serial0.println("[boot] Weather dashboard starting...");
+
+#ifdef EPAPER_ENABLE
+    Serial0.printf("[display] PSRAM: %s, free heap: %lu, free PSRAM: %lu\n",
+                   psramFound() ? "yes" : "no",
+                   (unsigned long)ESP.getFreeHeap(),
+                   (unsigned long)ESP.getFreePsram());
+    epaper = new EPaper();
+    Serial0.printf("[display] sprite created: %s\n",
+                   epaper->created() ? "yes" : "NO");
+    epaper->begin();
+    Serial0.println("[display] EPaper initialised");
+#endif
+}
+
+void loop()
+{
+    uint32_t now = net_now_epoch();
+    long off = rtc_wx_valid ? rtc_wx.utc_offset_sec : 0;
+
+    // Refresh weather if we have no clock yet, or the data is due.
+    if (now == 0 || weather_due(now, rtc_wx_valid ? rtc_wx.fetched_epoch : 0,
+                                WEATHER_REFRESH_MIN)) {
+        Serial0.println("[lifecycle] weather refresh due");
+        if (dash_try_refresh()) {
+            now = net_now_epoch();
+            off = rtc_wx.utc_offset_sec;
+            Serial0.println("[lifecycle] weather updated");
+        } else {
+            Serial0.println("[lifecycle] refresh failed; using last-good");
+        }
+    }
+
+    dash_advance_art();
+
+    // --- derive local time fields ---
+    DashInput in;
+    memset(&in, 0, sizeof(in));
+    in.wx = rtc_wx_valid ? &rtc_wx : nullptr;
+    in.art_cells = rtc_art;
+
+    if (now > 0) {
+        time_t local = (time_t)now + off;
+        struct tm tmv;
+        gmtime_r(&local, &tmv);
+        in.hour24 = tmv.tm_hour;
+        in.minute = tmv.tm_min;
+        strftime(in.weekday, sizeof(in.weekday), "%a", &tmv);
+        strftime(in.monthday, sizeof(in.monthday), "%B %e", &tmv);
+    } else {
+        in.hour24 = 0; in.minute = 0;
+        strncpy(in.weekday, "--", sizeof(in.weekday));
+        strncpy(in.monthday, "no clock", sizeof(in.monthday));
+    }
+
+    // staleness marker
+    if (rtc_wx_valid && now > 0) {
+        uint32_t age = now - rtc_wx.fetched_epoch;
+        in.stale = age > (uint32_t)WEATHER_REFRESH_MIN * 60 * 2;
+        time_t aol = (time_t)rtc_wx.fetched_epoch + off;
+        struct tm at;
+        gmtime_r(&aol, &at);
+        in.as_of_hour = at.tm_hour;
+        in.as_of_min  = at.tm_min;
+    }
+
+    // --- render ---
+#ifdef EPAPER_ENABLE
+    if (epaper) {
+        dashboard_render(epaper, in);
+        epaper->update();
+    }
+#endif
+
+    // --- schedule next wake ---
+    int lmin = (now > 0) ? local_minute_of_day_from_epoch(now, off) : 12 * 60;
+    bool day = rtc_wx_valid
+                   ? is_daytime(lmin, rtc_wx.sunrise_min, rtc_wx.sunset_min)
+                   : true;
+    int wake_min = next_wake_minutes(day, DAY_WAKE_MIN, NIGHT_WAKE_MIN);
+    uint64_t us = (uint64_t)wake_min * 60ULL * 1000000ULL;
+
+    Serial0.printf("[sleep] %s, deep sleep %d min\n",
+                   day ? "day" : "night", wake_min);
+    Serial0.flush();
+    esp_sleep_enable_timer_wakeup(us);
+    esp_deep_sleep_start();
+}
+
+// ===========================================================================
 // SIM_SANDPILE — Abelian sandpile (Spectra 6 color)
 // ===========================================================================
 #else // default to sandpile

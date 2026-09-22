@@ -60,11 +60,15 @@ void widget_clock(EPaper *g, const Rect &r, int hour24, int minute)
 void widget_datehead(EPaper *g, const Rect &r, const char *weekday,
                      const char *monthday)
 {
+    // Font 6 is digits-only, so the weekday uses font 4 at 2x (full alphabet,
+    // ~52px) and the month/day sits below in font 4.
     g->setTextDatum(TL_DATUM);
     g->setTextColor(COL_TEXT);
-    g->drawString(weekday, r.x, r.y, 6);            // ~48px
+    g->setTextSize(2);
+    g->drawString(weekday, r.x, r.y, 4);            // ~52px, letters render
+    g->setTextSize(1);
     g->setTextColor(COL_RULE);
-    g->drawString(monthday, r.x, r.y + 58, 4);      // ~26px
+    g->drawString(monthday, r.x, r.y + 56, 4);      // ~26px
 }
 
 // ---------------------------------------------------------------------------

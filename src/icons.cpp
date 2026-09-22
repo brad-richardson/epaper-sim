@@ -1,8 +1,7 @@
 #include "icons.h"
 #include <math.h>
 
-// A puffy cloud silhouette: three lobes + a filled base, all in one color.
-// Drawing it once in black then again, inset, in white yields an outline.
+// --- Large-icon cloud (top bar): soft blobby silhouette with a thin outline.
 static void cloud_silhouette(EPaper *g, int cx, int cy, int r, uint32_t color)
 {
     int big = (int)(r * 0.55f);
@@ -14,10 +13,49 @@ static void cloud_silhouette(EPaper *g, int cx, int cy, int r, uint32_t color)
     g->fillRect(cx - big, baseY - sm, 2 * big, sm + 2, color);
 }
 
-static void draw_cloud(EPaper *g, int cx, int cy, int r)
+static void draw_cloud_blobby(EPaper *g, int cx, int cy, int r)
 {
     cloud_silhouette(g, cx, cy, r, TFT_BLACK);          // outline
     cloud_silhouette(g, cx, cy, r - 3, TFT_WHITE);      // fill
+}
+
+// --- Small-icon cloud (forecast): flat-bottomed white body, uniform outline.
+static void draw_cloud_outline(EPaper *g, int cx, int cy, int r)
+{
+    int base = cy + (int)(r * 0.30f);          // flat bottom line
+    int rT = (int)(r * 0.52f);                 // top centre lobe
+    int rL = (int)(r * 0.34f);                 // left lobe
+    int rR = (int)(r * 0.40f);                 // right lobe
+    int tx = cx + (int)(r * 0.02f), ty = base - (int)(r * 0.22f);
+    int lx = cx - (int)(r * 0.48f), ly = base - rL + 2;
+    int rx = cx + (int)(r * 0.50f), ry = base - rR + 2;
+
+    int left  = lx - rL - 1;
+    int right = rx + rR + 1;
+
+    // Black silhouette (outline layer): lobes +1px and a base band.
+    g->fillCircle(tx, ty, rT + 1, TFT_BLACK);
+    g->fillCircle(lx, ly, rL + 1, TFT_BLACK);
+    g->fillCircle(rx, ry, rR + 1, TFT_BLACK);
+    g->fillRect(left, base - 3, right - left, 4, TFT_BLACK);
+
+    // White interior (inset by ~2px overall) carves out the body.
+    g->fillCircle(tx, ty, rT - 1, TFT_WHITE);
+    g->fillCircle(lx, ly, rL - 1, TFT_WHITE);
+    g->fillCircle(rx, ry, rR - 1, TFT_WHITE);
+
+    // Flatten the bottom: erase anything below the base, draw a crisp edge.
+    g->fillRect(left - 2, base, (right - left) + 4, r, TFT_WHITE);
+    g->drawFastHLine(left, base - 1, right - left, TFT_BLACK);
+    g->drawFastHLine(left, base,     right - left, TFT_BLACK);
+}
+
+// Dispatch by size: large icons (top bar, r>=24) use the blobby style; small
+// icons (forecast) use the crisp flat-bottomed outline.
+static void draw_cloud(EPaper *g, int cx, int cy, int r)
+{
+    if (r >= 24) draw_cloud_blobby(g, cx, cy, r);
+    else         draw_cloud_outline(g, cx, cy, r);
 }
 
 static void draw_sun(EPaper *g, int cx, int cy, int r)

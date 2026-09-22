@@ -8,7 +8,11 @@
 #include "TFT_eSPI.h"
 
 #ifdef EPAPER_ENABLE
-EPaper *epaper = nullptr;
+// Statically-constructed, matching Seeed's reference sketch. A heap-allocated
+// EPaper (new EPaper()) does not drive the panel refresh correctly on this
+// board.
+EPaper  epaper_instance;
+EPaper *epaper = &epaper_instance;
 #endif
 
 // ---------------------------------------------------------------------------
@@ -128,7 +132,6 @@ void setup()
                    psramFound() ? "yes" : "no",
                    (unsigned long)ESP.getFreeHeap(),
                    (unsigned long)ESP.getFreePsram());
-    epaper = new EPaper();
     Serial0.printf("[display] sprite created: %s\n",
                    epaper->created() ? "yes" : "NO");
     epaper->begin();
@@ -235,6 +238,38 @@ static void dash_advance_art()
     rtc_art_hash = h;
 }
 
+#ifdef DASH_SELFTEST
+// Panel-drive isolation test that mimics GoL's PROVEN cadence exactly: one
+// solid-color fill per boot, then deep sleep (giving the panel time to finish
+// its autonomous refresh). No WiFi. If the panel cycles colors across wakes,
+// the drive path is healthy and the dashboard's problem is the WiFi gap
+// between init() and update().
+#ifndef TFT_BUSY
+#define TFT_BUSY 13   // reTerminal E1002 BUSY pin (Setup521)
+#endif
+static void dash_selftest()
+{
+    if (epaper) {
+        epaper->fillScreen(TFT_RED);                 // match reference (fillScreen)
+        epaper->setTextDatum(MC_DATUM);
+        epaper->setTextColor(TFT_WHITE);
+        epaper->drawString("RED TEST", DISP_W / 2, DISP_H / 2, 8);
+        uint32_t t = millis();
+        epaper->update();
+        Serial0.printf("[selftest] update() returned in %lu ms\n",
+                       (unsigned long)(millis() - t));
+    }
+    // Watch the BUSY pin: a real refresh pulls it LOW for ~20-30s then HIGH.
+    pinMode(TFT_BUSY, INPUT);
+    for (int s = 0; s <= 40; s++) {
+        Serial0.printf("[selftest] t=%2ds BUSY=%d\n", s, digitalRead(TFT_BUSY));
+        delay(1000);
+    }
+    Serial0.println("[selftest] done — staying awake (no deep sleep)");
+    while (true) delay(1000);   // never sleep, like the reference example
+}
+#endif
+
 void setup()
 {
     Serial0.begin(115200);
@@ -245,7 +280,6 @@ void setup()
                    psramFound() ? "yes" : "no",
                    (unsigned long)ESP.getFreeHeap(),
                    (unsigned long)ESP.getFreePsram());
-    epaper = new EPaper();
     Serial0.printf("[display] sprite created: %s\n",
                    epaper->created() ? "yes" : "NO");
     epaper->begin();
@@ -255,6 +289,10 @@ void setup()
 
 void loop()
 {
+#ifdef DASH_SELFTEST
+    dash_selftest();   // never returns
+#endif
+
     uint32_t now = net_now_epoch();
     long off = rtc_wx_valid ? rtc_wx.utc_offset_sec : 0;
 
@@ -503,7 +541,6 @@ void setup()
                    psramFound() ? "yes" : "no",
                    (unsigned long)ESP.getFreeHeap(),
                    (unsigned long)ESP.getFreePsram());
-    epaper = new EPaper();
     Serial0.printf("[display] sprite created: %s\n",
                    epaper->created() ? "yes" : "NO");
     epaper->begin();

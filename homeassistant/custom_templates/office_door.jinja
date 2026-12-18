@@ -1,0 +1,64 @@
+{#- Office door sign status, as JSON. Used by packages/office_door.yaml.
+    Edit busy_calendars and the timing numbers below to match your setup.
+
+    busy_calendars:  a timed event here means BUSY (or FOCUS if its title has "focus").
+                     All-day events are ignored, so birthdays don't turn the door red.
+    Priority: manual override > busy > focus calendar event > focus toggle > free. -#}
+{%- macro office_door(now_ts=None) -%}
+{%- set busy_calendars = ['calendar.work', 'calendar.brad'] -%}
+{%- set quiet_start, quiet_end = 21, 7 -%}
+{#- The sign can't be woken remotely, so during the day it checks at least
+    this often to pick up changes made in HA or by webhook (seconds). -#}
+{%- set day_max_wait = 1200 -%}
+
+{%- set now_ts = now_ts if now_ts is not none else as_timestamp(now()) -%}
+{%- set ns = namespace(state='free', rank=0, until=0, label='', changes=[]) -%}
+
+{%- for cal in busy_calendars if states(cal) in ['on', 'off'] and not state_attr(cal, 'all_day') -%}
+  {%- set start = as_timestamp(state_attr(cal, 'start_time'), 0) -%}
+  {%- set end = as_timestamp(state_attr(cal, 'end_time'), 0) -%}
+  {%- if is_state(cal, 'on') and end > now_ts -%}
+    {%- set kind = 'focus' if 'focus' in (state_attr(cal, 'message') or '') | lower else 'busy' -%}
+    {%- set rank = 2 if kind == 'busy' else 1 -%}
+    {%- if rank > ns.rank or (rank == ns.rank and end > ns.until) -%}
+      {%- set ns.state, ns.rank, ns.until = kind, rank, end -%}
+    {%- endif -%}
+    {%- set ns.changes = ns.changes + [end] -%}
+  {%- elif start > now_ts -%}
+    {%- set ns.changes = ns.changes + [start] -%}
+  {%- endif -%}
+{%- endfor -%}
+
+{%- if ns.state == 'free' and is_state('input_boolean.office_door_focus', 'on') -%}
+  {%- set ns.state = 'focus' -%}
+{%- endif -%}
+
+{%- set ov = states('input_select.office_door_override') -%}
+{%- set ov_until = as_timestamp(states('input_datetime.office_door_override_until'), 0) -%}
+{#- set_datetime with timestamp 0 lands in 1970: treat that as "no expiry" -#}
+{%- set ov_forever = ov_until < 100000000 -%}
+{%- if ov in ['free', 'focus', 'busy', 'away'] and (ov_forever or ov_until > now_ts) -%}
+  {%- set ns.state, ns.until = ov, ov_until -%}
+  {%- if ov_until > now_ts -%}{%- set ns.changes = ns.changes + [ov_until] -%}{%- endif -%}
+{%- endif -%}
+
+{%- set upcoming = ns.changes | select('>', now_ts) | list -%}
+{%- set hour = (now_ts | timestamp_custom('%H', true)) | int -%}
+{%- set quiet = hour >= quiet_start or hour < quiet_end -%}
+{%- if upcoming -%}
+  {%- set wait = (upcoming | min) - now_ts + 20 -%}
+  {%- if not quiet -%}{%- set wait = [wait, day_max_wait] | min -%}{%- endif -%}
+{%- elif quiet and ns.state == 'free' -%}
+  {%- set wait = 6 * 3600 -%}
+{%- else -%}
+  {%- set wait = day_max_wait -%}
+{%- endif -%}
+
+{%- set until_txt = (ns.until | timestamp_custom('%-I:%M', true)) if ns.until > now_ts else '' -%}
+{%- set label = '' -%}
+{%- if ns.state == 'free' and upcoming and (upcoming | min) - now_ts < 3600 -%}
+  {%- set label = 'Busy at ' ~ ((upcoming | min) | timestamp_custom('%-I:%M', true)) -%}
+{%- endif -%}
+{{- {'state': ns.state, 'until': until_txt, 'label': label,
+     'next_check': [[wait | int, 60] | max, 43200] | min} | to_json -}}
+{%- endmacro -%}

@@ -1,3 +1,6 @@
+// Built for every env except `door`, which lives in door.cpp.
+#ifndef SIM_DOOR
+
 #include <Arduino.h>
 #include <esp_sleep.h>
 #include <esp_random.h>
@@ -589,3 +592,5 @@ void loop()
 }
 
 #endif // SIM_GOL / sandpile
+
+#endif // !SIM_DOOR

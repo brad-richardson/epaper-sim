@@ -1,0 +1,102 @@
+# Office door sign — Home Assistant package.
+# Install: copy to <config>/packages/ and custom_templates/office_door.jinja to
+# <config>/custom_templates/, make sure configuration.yaml has
+#   homeassistant:
+#     packages: !include_dir_named packages
+# then restart. Change both webhook ids below to something long and random.
+
+input_boolean:
+  office_door_focus:
+    name: Office door focus
+    icon: mdi:head-lightbulb-outline
+
+input_select:
+  office_door_override:
+    name: Office door override
+    icon: mdi:door
+    options: [auto, free, focus, busy, away]
+
+input_datetime:
+  office_door_override_until:
+    name: Office door override until
+    has_date: true
+    has_time: true
+
+# Re-renders when any calendar or helper it reads changes, and once a minute
+# because it uses now().
+template:
+  - sensor:
+      - name: Office door status
+        unique_id: office_door_status
+        icon: mdi:door
+        state: >
+          {% from 'office_door.jinja' import office_door %}
+          {{ (office_door() | from_json).state }}
+        attributes:
+          until: >
+            {% from 'office_door.jinja' import office_door %}
+            {{ (office_door() | from_json).until }}
+          label: >
+            {% from 'office_door.jinja' import office_door %}
+            {{ (office_door() | from_json).label }}
+          next_check: >
+            {% from 'office_door.jinja' import office_door %}
+            {{ (office_door() | from_json).next_check }}
+
+automation:
+  # A nearby machine (or a phone Shortcut) sets the door:
+  #   curl -X POST http://HA:8123/api/webhook/office-door-set-CHANGE-ME \
+  #        -H 'Content-Type: application/json' -d '{"state":"busy","minutes":30}'
+  # state: auto | free | focus | busy | away. minutes is optional; without it the
+  # override holds until you send {"state":"auto"}.
+  - id: office_door_set_webhook
+    alias: Office door - set from webhook
+    mode: queued
+    triggers:
+      - trigger: webhook
+        webhook_id: office-door-set-CHANGE-ME
+        allowed_methods: [POST]
+        local_only: true
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.json.state in ['auto', 'free', 'focus', 'busy', 'away'] }}"
+    actions:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.office_door_override_until
+        data:
+          timestamp: >
+            {{ (as_timestamp(now()) + (trigger.json.minutes | float) * 60) | int
+               if trigger.json.minutes is defined else 0 }}
+      - action: input_select.select_option
+        target:
+          entity_id: input_select.office_door_override
+        data:
+          option: "{{ trigger.json.state }}"
+
+  # The sign's middle button toggles focus; the left button clears any override.
+  - id: office_door_button_webhook
+    alias: Office door - sign buttons
+    mode: queued
+    triggers:
+      - trigger: webhook
+        webhook_id: office-door-button-CHANGE-ME
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - choose:
+          - conditions: "{{ trigger.json.button == 'middle' }}"
+            sequence:
+              - action: input_boolean.toggle
+                target:
+                  entity_id: input_boolean.office_door_focus
+          - conditions: "{{ trigger.json.button == 'left' }}"
+            sequence:
+              - action: input_select.select_option
+                target:
+                  entity_id: input_select.office_door_override
+                data:
+                  option: auto
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.office_door_focus

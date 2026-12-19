@@ -116,6 +116,57 @@ Verify the Spectra 6 colour enum values in the driver header and update the `SPE
 
 ---
 
+## Door status sign (`pio run -e door`)
+
+A third firmware turns the E1002 into an office door sign: full-screen
+**red BUSY**, **yellow FOCUSING** or **green FREE**, with "Free at 2:30" under it.
+
+```
+wake (timer or button)
+  ├─ read battery, join Wi-Fi (channel + BSSID cached in RTC for a fast join)
+  ├─ middle/left button? → POST {"button": ...} to DOOR_BUTTON_URL (optional)
+  ├─ GET DOOR_STATUS_URL → {"state","until","label","next_check"}
+  │      (plain JSON, or a Home Assistant state object with those as attributes)
+  ├─ redraw only if the visible text changed (~17 s colour refresh)
+  └─ deep sleep for next_check seconds, or until any button is pressed
+```
+
+The status comes from one of two places:
+
+- **Home Assistant** (`homeassistant/`): a template sensor built from your
+  calendars, a focus toggle and a manual override, plus webhooks so another
+  machine can set the door. See `homeassistant/README.md`.
+- **`tools/door_server.py`**: a stdlib-only Python server for any machine on the
+  LAN. `python3 tools/door_server.py serve`, then
+  `python3 tools/door_server.py set busy --for 30m` or `curl -X POST .../status`.
+
+Buttons: green refreshes now; middle and left POST to `DOOR_BUTTON_URL`
+(the HA package and `door_server.py` both treat middle as "toggle focus" and
+left as "clear"). The LED blinks when a press is seen.
+
+Battery: the panel holds its image with no power, so cost is the Wi-Fi wake
+(a few seconds) and real redraws. The server sends `next_check` as the time
+until the next change, so a quiet day is a handful of redraws plus a check every
+20 minutes. "Charge me" appears below 3.45 V and "Offline" after four failed
+wakes in a row (the last good status stays up).
+
+### Setup
+
+```bash
+cp include/door_config.example.h include/door_config.h   # Wi-Fi, status URL, token
+pio run -e door --target upload
+```
+
+### Tests
+
+```bash
+g++ -std=c++17 -Wall -Wextra -Isrc test/native/door_logic_test.cpp src/door_logic.cpp -o /tmp/door_test && /tmp/door_test
+python3 -m unittest discover -s tools
+python3 homeassistant/test_office_door_template.py
+```
+
+---
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

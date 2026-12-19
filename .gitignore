@@ -2,3 +2,5 @@
 .superpowers/
 .pio/
 src/config.h
+include/door_config.h
+__pycache__/
